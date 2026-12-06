@@ -1,0 +1,140 @@
+Project 12 final parameterized row-streaming interface
+==============================================
+
+This is a separate candidate, not compatible with the earlier COO wrapper.
+Top: tt_um_project12_row_stream. All official TT ports are present.
+Initial physical target: 10 MHz (100 ns clock), synchronous external inputs.
+Reset asserts asynchronously and releases through two clocked synchronizer
+stages. Keep reset low for at least two clock edges; wait for ready afterward.
+
+Opcode is ui_in[7:5]. ui_in[0] is valid. Unless stated otherwise, other ui bits
+are zero. A command or byte is accepted at a rising clock edge only when valid,
+ready and ena are all high. Hold the current command/data while waiting.
+Setting ena low accepts no host transaction and tri-states the data bus. Work
+already accepted may continue internally and holds its result for later read.
+
+Dedicated output status
+  uo[0] ready for the currently selected command
+  uo[1] matrix busy (includes waiting for each row result)
+  uo[2] matrix done, held until ACK
+  uo[3] error: current operation, configuration or sample history
+  uo[4] selected sparse mode
+  uo[5] all four configuration bytes received
+  uo[6] row result available
+  uo[7] sample history overflow/error
+Outputs and output enables are zero while disabled or in reset release.
+
+Commands
+  000 SAMPLE
+      In IDLE, ui[1]=1 clears the sample history. With ui[1]=0, each accepted
+      uio byte is one signed weight sample (zero/nonzero only matters).
+      Sample-based selection requires exactly eight samples. A ninth accepted
+      sample sets sample_error until SAMPLE-clear or reset. Samples must be
+      sent again as matrix payload after selection; include that traffic in
+      evaluation. This fixed-size estimator replaces the older 64-sample one.
+
+  001 CONFIG
+      In IDLE, send exactly four bytes in this order:
+        rows: 1..8, all high bits zero
+        columns: 1..8, all high bits zero
+        estimated matrix nonzeros: 0..rows*columns
+        policy: 0=estimated bytes, 1=eight samples, 2=force dense, 3=force sparse
+      The next configuration starts at byte zero after a complete group.
+      Reserved bits set configuration_error and prevent START. A fresh complete
+      configuration clears that error; reset restarts an incomplete group.
+
+  010 START
+      Select the mode once for this matrix and begin vector loading. Invalid
+      dimensions/estimate or invalid sampled history complete with error and
+      do not increment operation counters. Valid starts increment one 16-bit
+      mode counter, wrapping modulo 65536. A valid operation that later sees
+      a malformed matrix packet is still counted as an operation.
+
+  011 VECTOR
+      Send C signed INT8 x values in order x[0]..x[C-1]. Exactly C are required
+      after every START. Matrix bytes are not accepted until loading completes.
+      Vector loading can apply backpressure as the compact storage rotates.
+
+  100 MATRIX
+      Sparse mode: for each row r in order, send one byte giving its number
+      of entries (0..64), then that many column/value byte pairs. The column
+      uses INDEX_W low bits; all other bits must be zero. Signed values are
+      two's complement INT8. The sum of all row counts must be <=64. Out-of-range
+      columns are discarded and set a sticky operation error; remaining row
+      entries continue. Reserved column bits set error; low bits may still be
+      processed. An invalid row count/budget aborts to DONE before starting it.
+      Duplicate columns are processed in arrival order and are not merged.
+      Empty rows use count=0, no pairs, and return zero.
+
+      Dense mode: send C signed INT8 weights for row 0 in column order, read its
+      result, then do the same for each following row. No row counts or column
+      bytes are sent. Dense zero weights are permitted.
+
+      Both modes: read the current row's result before sending the next row.
+      FIFO capacity remains the selected parameter 8/16/32. It contains complete
+      column/value/last records; default width is 12 bits, including one internal
+      last-entry marker. No host byte is required for that marker.
+
+  101 RESULT
+      The row is implicit and progresses sequentially. ui[4]=0 selects its low
+      result byte; ui[4]=1 selects its high byte. Read LOW then HIGH, with valid
+      and ready to consume each. Reading without valid observes the byte without
+      consuming it. Wrong byte order deasserts ready. Consuming HIGH releases
+      the row storage; only then can the next row begin. The final HIGH read
+      finishes the matrix. uio_oe is 0xff while RESULT is selected and the row
+      result is available, even when valid is low. Host must release the bus.
+
+  110 COUNTER
+      Read the selected counter byte; reads do not change counters.
+      ui[2:1]: 0=sparse low, 1=sparse high, 2=dense low, 3=dense high.
+      uio_oe=0xff when selected. Host must release the bus.
+
+  111 ACK
+      In DONE, acknowledge the matrix and return to IDLE. Results need to have
+      been read as each row completed; an eight-result on-chip buffer is absent.
+
+Use at least one full idle clock edge for every bus direction change. Drive no
+external data while uio_oe is 0xff. Outputs remain deterministic when unused.
+Unexpected opcodes for the current phase deassert ready and change no state.
+An incomplete packet waits for more input; reset is the defined cancellation.
+Error invalidates the complete matrix result, including earlier rows read.
+
+Arithmetic and ordering
+  INT8 * INT8, saturating the signed 16-bit accumulator after every product.
+  Host conversion from arbitrary COO must group by row stably: preserve each
+  row's original update order, including duplicates. Sorting/combining entries
+  can change results when intermediate saturation occurs.
+
+Estimator
+  Estimated-byte policy chooses sparse iff 2*estimated_nonzeros+R < R*C.
+  Eight-sample policy chooses sparse iff 2*sample_nonzeros*C+8 < 8*C.
+  Ties choose dense. These are byte-cost rules, not proven minimum-cycle rules.
+  The sample policy uses a small lookup instead of general multipliers.
+
+Physical tradeoffs and limits
+  The compact vector and FIFO implementations rotate payload registers even
+  when idle. They retain all stored bits but add access latency and may raise
+  switching activity. Power savings have not been established.
+  The selected physical candidate uses one MAC lane. Two-lane hardware and
+  the fixed dense baseline are now evaluated in the final package; see the
+  final parameterized implementation section below for batching and scope.
+
+
+Final parameterized implementation
+==================================
+LANES=1 preserves the row-at-a-time protocol above. LANES=2 sends a batch of
+two rows (one final row if R is odd), then reads both results in order before
+sending the next batch. All bytes of the first row precede the second row.
+Read LOW,HIGH for lane 0, then LOW,HIGH for lane 1. No row-select byte is needed.
+The FIFO_DEPTH parameter is TOTAL capacity, not per-lane capacity; the shared
+FIFO includes one lane tag in two-lane mode (13 bits/entry at index width 3,
+versus 12 bits for one lane). Both MACs share the same eight-element vector
+bank but have independent 16-bit saturated accumulators and busy states.
+A new matrix START synchronously flushes the FIFO, MAC work and result flags,
+including pending first-row work after a malformed second-row header.
+DENSE_ONLY=1 is a separately synthesized fixed dense baseline. Its chosen mode
+is always dense, regardless of policy; sample commands are inert. The byte
+interface, total FIFO capacity, serial arithmetic, vector size, row batching
+and result readout match the corresponding adaptive lane configuration.
+The selected physical submission is LANES=1, INDEX_W=3, FIFO_DEPTH=8 and
+MAC_SERIAL=1. The two-lane default was evaluated but rejected for this tile.

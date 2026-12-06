@@ -27,8 +27,8 @@ module tb ();
   wire VGND = 1'b0;
 `endif
 
-  // Replace tt_um_example with your module name:
-  tt_um_example user_project (
+  // Replace tt_um_project12_row_stream with your module name:
+  tt_um_project12_row_stream user_project (
 
       // Include power ports for the Gate Level test:
 `ifdef GL_TEST

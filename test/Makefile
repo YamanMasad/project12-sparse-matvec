@@ -1,45 +1,26 @@
-# Makefile
-# See https://docs.cocotb.org/en/stable/quickstart.html for more info
-
-# defaults
 SIM ?= icarus
-FST ?= -fst # Use more efficient FST format
-TOPLEVEL_LANG ?= verilog
-SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
-
-ifneq ($(GATES),yes)
-
-# RTL simulation:
-SIM_BUILD				= sim_build/rtl
-VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
-
-else
-
-# Gate level simulation:
-SIM_BUILD				= sim_build/gl
-COMPILE_ARGS    += -DGL_TEST
-COMPILE_ARGS    += -DFUNCTIONAL
-COMPILE_ARGS    += -DUSE_POWER_PINS
-COMPILE_ARGS    += -DSIM
-COMPILE_ARGS    += -DUNIT_DELAY=\#1
+TOPLEVEL_LANG = verilog
+SRC_DIR = $(abspath $(CURDIR)/../src)
+TOPLEVEL = tb
+COCOTB_TEST_MODULES = test_transactions
+export PROJECT12_INDEX_W = 3
+export PROJECT12_DEPTH = 8
+export PROJECT12_SERIAL = 1
+export PROJECT12_LANES = 1
+export PROJECT12_DENSE_ONLY = 0
+export PROJECT12_HALF_PERIOD_NS = 50
+# Through the official-style tb wrapper, avoid direct internal state deposits.
+export PROJECT12_RUN_NAME = gate-routed
+ifeq ($(GATES),yes)
+SIM_BUILD = sim_build/gl
+COMPILE_ARGS += -DGL_TEST -DFUNCTIONAL -DUSE_POWER_PINS
 VERILOG_SOURCES += $(PDK_ROOT)/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/verilog/primitives.v
 VERILOG_SOURCES += $(PDK_ROOT)/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/verilog/gf180mcu_fd_sc_mcu7t5v0.v
-
-# this gets copied in by the GDS action workflow
-VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
-
+VERILOG_SOURCES += $(CURDIR)/gate_level_netlist.v
+else
+SIM_BUILD = sim_build/rtl
+VERILOG_SOURCES += $(SRC_DIR)/project.v
 endif
-
-# Allow sharing configuration between design and testbench via `include`:
-COMPILE_ARGS 		+= -I$(SRC_DIR)
-
-# Include the testbench sources:
-VERILOG_SOURCES += $(PWD)/tb.v
-TOPLEVEL = tb
-
-# List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test
-
-# include cocotb's make rules to take care of the simulator setup
+VERILOG_SOURCES += $(CURDIR)/tb.v
+COMPILE_ARGS += -g2012
 include $(shell cocotb-config --makefiles)/Makefile.sim
